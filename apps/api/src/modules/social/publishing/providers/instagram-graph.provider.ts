@@ -113,6 +113,7 @@ export class InstagramGraphProvider implements PublishingProvider {
           video_url: input.video_url,
           caption,
           share_to_feed: 'true',
+          ...(input.cover_url ? { cover_url: input.cover_url } : {}),
         });
         creationId = container.id;
       } else if (input.is_carousel && input.image_urls.length > 1) {

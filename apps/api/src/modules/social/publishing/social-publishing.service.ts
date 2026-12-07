@@ -309,6 +309,12 @@ export class SocialPublishingService {
         image_urls: [],
         is_carousel: false,
         video_url: videoUrl,
+        // Só JPEG: o Instagram recusa outro formato de capa e derrubaria o Reel.
+        cover_url:
+          content.cover_image_url &&
+          /\.jpe?g(\?|$)/i.test(content.cover_image_url)
+            ? content.cover_image_url
+            : undefined,
         alt_text: content.media[0]?.alt_text,
         tiktok_mode: tiktokMode,
       };

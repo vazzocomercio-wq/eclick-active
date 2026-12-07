@@ -51,8 +51,13 @@ export interface PublishInput {
   image_urls: string[];
   /** Pra carrossel: ordem dos slides. Pra post estático: 1 url só. */
   is_carousel: boolean;
-  /** Vídeo URL (futuro). */
+  /** Vídeo URL (Reel/TikTok). */
   video_url?: string;
+  /**
+   * Capa do Reel (JPEG). Sem ela o Instagram usa o 1º quadro do vídeo,
+   * que costuma ser a cena de abertura e não o produto.
+   */
+  cover_url?: string;
   /** Alt text pra acessibilidade. */
   alt_text?: string;
   /**
