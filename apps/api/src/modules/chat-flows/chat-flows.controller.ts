@@ -4,13 +4,17 @@ import type { AuthUser } from '../../common/auth/auth.types';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { Roles } from '../../common/auth/roles.decorator';
 import { RolesGuard } from '../../common/auth/roles.guard';
+import { ChatAnswersService, type AnswerInput } from './chat-answers.service';
 import { ChatFlowsService } from './chat-flows.service';
 import type { FlowState } from './flow-engine';
 
 @UseGuards(AuthGuard, RolesGuard)
 @Controller('chat-flows')
 export class ChatFlowsController {
-  constructor(private readonly service: ChatFlowsService) {}
+  constructor(
+    private readonly service: ChatFlowsService,
+    private readonly answers: ChatAnswersService,
+  ) {}
 
   @Get()
   list(@CurrentUser() user: AuthUser) {
@@ -31,9 +35,10 @@ export class ChatFlowsController {
   @Post('simulate')
   @HttpCode(HttpStatus.OK)
   simulate(
-    @Body() body: { draft?: unknown; state?: FlowState | null; text?: string | null; off_hours?: boolean; name?: string },
+    @CurrentUser() user: AuthUser,
+    @Body() body: { flow_id?: string; draft?: unknown; state?: FlowState | null; text?: string | null; off_hours?: boolean; name?: string },
   ) {
-    return this.service.simulate(body);
+    return this.service.simulate(user.org_id, body);
   }
 
   @Post('events/:eventId/resolve')
@@ -51,6 +56,35 @@ export class ChatFlowsController {
   @Get(':id/insights')
   insights(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.insights(user.org_id, id);
+  }
+
+  @Get(':id/answers')
+  listAnswers(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.answers.list(user.org_id, id);
+  }
+
+  @Get(':id/learned')
+  learned(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.answers.learned(user.org_id, id);
+  }
+
+  @Post(':id/answers')
+  @Roles('owner', 'admin', 'manager')
+  createAnswer(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: AnswerInput) {
+    return this.answers.create(user.org_id, id, body);
+  }
+
+  @Patch('answers/:answerId')
+  @Roles('owner', 'admin', 'manager')
+  updateAnswer(@CurrentUser() user: AuthUser, @Param('answerId', ParseUUIDPipe) answerId: string, @Body() body: AnswerInput) {
+    return this.answers.update(user.org_id, answerId, body);
+  }
+
+  @Delete('answers/:answerId')
+  @Roles('owner', 'admin', 'manager')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  removeAnswer(@CurrentUser() user: AuthUser, @Param('answerId', ParseUUIDPipe) answerId: string) {
+    return this.answers.remove(user.org_id, answerId);
   }
 
   @Patch(':id')

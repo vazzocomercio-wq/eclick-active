@@ -27,6 +27,8 @@ export interface FlowStep {
   /** question */
   save_as?: string;
   validation?: 'any' | 'number' | 'email';
+  /** 'order' = a resposta é o número de um pedido: consulta a situação dele. */
+  lookup?: 'order' | null;
   invalid_text?: string;
   /** question/message: passo seguinte. null = o roteiro termina aqui. */
   next?: string | null;
@@ -60,6 +62,10 @@ export interface FlowConfig {
   reset_hours: number;
   /** Espera antes de responder, para juntar mensagens mandadas em sequência. */
   delay_seconds: number;
+  /** Base de conhecimento: responde o que não é opção nem gatilho. */
+  knowledge: { enabled: boolean; check_text: string };
+  /** Procura no catálogo da loja do canal. Preço só com show_price. */
+  products: { enabled: boolean; show_price: boolean; store_url: string };
   /** Só texto entra e só texto sai: a IA não tem ferramenta nenhuma. */
   ai: { enabled: boolean; instructions: string; forbidden_words: string[] };
 }
@@ -74,6 +80,27 @@ export interface FlowState {
   last_was_media?: boolean;
   /** Mensagens já tratadas (controle do serviço). */
   processed_ids?: string[];
+  /** Resposta da base esperando o cliente dizer se ajudou. */
+  checking?: string | null;
+  /** Respostas parecidas oferecidas por número. */
+  choices?: string[];
+}
+
+export interface FoundAnswer {
+  id: string;
+  title: string;
+  reply: string;
+  image_urls: string[];
+  link: string | null;
+}
+
+/** O que o serviço buscou a pedido do motor (ver FlowResult.needs). */
+export interface FlowFound {
+  /** Certeza alta: vem uma só. Dúvida: vêm até três para o cliente escolher. */
+  answers?: FoundAnswer[];
+  products?: Array<{ name: string; price: number | null; image_url: string | null; link: string | null }>;
+  /** Texto da situação do pedido; null = não achou; 'error' = consulta falhou. */
+  order?: string | null;
 }
 
 export interface FlowInput {
@@ -81,10 +108,13 @@ export interface FlowInput {
   now: Date;
   contactName?: string | null;
   offHours?: boolean;
+  found?: FlowFound;
 }
 
 export interface FlowEvent {
-  kind: 'start' | 'option' | 'trigger' | 'answer' | 'unmatched' | 'handoff' | 'ai';
+  kind:
+    | 'start' | 'option' | 'trigger' | 'answer' | 'unmatched' | 'handoff' | 'ai'
+    | 'answered' | 'helped' | 'not_helped' | 'order';
   ref?: string;
   text?: string;
 }
@@ -94,10 +124,22 @@ export interface FlowResult {
   reply: string | null;
   actions: FlowAction[];
   events: FlowEvent[];
+  images?: string[];
+  /** O motor não lê banco: pede a busca e é chamado de novo com `found`. */
+  needs?: { kind: 'search'; text: string } | { kind: 'answer'; id: string } | { kind: 'order'; reference: string };
 }
 
 const HOUR = 3_600_000;
 const MAX_HOPS = 12;
+const YES = ['sim', 'ajudou', 'resolveu', 'deu certo', 'funcionou', 'obrigado', 'obrigada', 'valeu', 'perfeito', 'show', 'entendi', 's', 'ss'];
+const NO = ['não', 'nao ajudou', 'não resolveu', 'não adiantou', 'não deu certo', 'continua', 'ainda não', 'n', 'nn', 'não era isso', 'já fiz isso', 'já tentei'];
+
+/** "meu pedido é 2000012345678" → 2000012345678. Aceita número do ML, da Shopee e da loja. */
+export function orderReference(text: string): string | null {
+  const parts = text.toUpperCase().match(/[A-Z0-9][A-Z0-9-]{6,38}[A-Z0-9]/g) ?? [];
+  const good = parts.filter((p) => (p.match(/\d/g) ?? []).length >= 4 && !/^\d{2}-\d{2}-\d{4}$/.test(p));
+  return good.sort((a, b) => b.length - a.length)[0] ?? null;
+}
 
 /** minúsculas, sem acento, sem pontuação, um espaço entre palavras. */
 export function normalize(text: string): string {
@@ -195,6 +237,18 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
     : { ...previous, answers: { ...previous.answers }, last_at: now.toISOString() };
   const wasMedia = state.last_was_media === true;
   state.last_was_media = false;
+  const checking = isNew ? null : (state.checking ?? null);
+  const choices = isNew ? [] : (state.choices ?? []);
+  state.checking = null;
+  state.choices = undefined;
+  const images: string[] = [];
+  const need = (needs: NonNullable<FlowResult['needs']>): FlowResult => ({
+    state: previous ?? newState(now),
+    reply: null,
+    actions: [],
+    events: [],
+    needs,
+  });
 
   const say = (text: string | undefined) => {
     if (text?.trim()) out.push(text.trim());
@@ -235,7 +289,43 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
       .join('\n\n')
       .replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, k: string) => (k === 'nome' ? first : (state.answers[k] ?? '')))
       .replace(/[ \t]+([,!?.])/g, '$1');
-    return { state, reply: reply || null, actions, events };
+    return { state, reply: reply || null, actions, events, images: [...new Set(images)].slice(0, 3) };
+  };
+  const giveAnswer = (a: FoundAnswer) => {
+    events.push({ kind: 'answered', ref: a.id, text: typed.slice(0, 500) });
+    state.misses = 0;
+    state.checking = a.id;
+    say([a.reply, a.link ? `Mais detalhes: ${a.link}` : ''].filter(Boolean).join('\n\n'));
+    images.push(...a.image_urls);
+    say(config.knowledge.check_text);
+  };
+  /** Base, depois catálogo. false = nada serviu. */
+  const useFound = (found: FlowFound): boolean => {
+    const answers = found.answers ?? [];
+    if (answers.length === 1) {
+      giveAnswer(answers[0]!);
+      return true;
+    }
+    if (answers.length > 1) {
+      state.misses = 0;
+      state.choices = answers.map((a) => a.id);
+      const lines = answers.map((a, i) => `*${i + 1}* ${a.title}`);
+      say(`Sua dúvida é sobre um destes assuntos? Responda com o número:\n${lines.join('\n')}\n*${answers.length + 1}* Nenhum destes`);
+      return true;
+    }
+    const products = found.products ?? [];
+    if (!products.length) return false;
+    state.misses = 0;
+    events.push({ kind: 'answered', ref: 'catalogo', text: typed.slice(0, 500) });
+    const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    say(
+      `Encontrei no nosso catálogo:\n\n${products
+        .map((p) => [`*${p.name}*`, config.products.show_price && p.price ? money(p.price) : '', p.link ?? ''].filter(Boolean).join('\n'))
+        .join('\n\n')}`,
+    );
+    images.push(...products.flatMap((p) => (p.image_url ? [p.image_url] : [])));
+    say('Quer falar com a equipe sobre algum deles? Escreva *atendente*. Para ver as opções, escreva *menu*.');
+    return true;
   };
   const useTrigger = (t: FlowTrigger) => {
     events.push({ kind: 'trigger', ref: t.id });
@@ -289,6 +379,87 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
     return finish();
   }
 
+  // Escolha entre respostas parecidas.
+  if (choices.length) {
+    const n = Number(/^(?:opcao |numero )?(\d{1,2})$/.exec(normalize(text))?.[1] ?? 0);
+    if (n >= 1 && n <= choices.length) {
+      if (!input.found) return need({ kind: 'answer', id: choices[n - 1]! });
+      if (useFound(input.found)) return finish();
+    }
+    if (n === choices.length + 1) {
+      events.push({ kind: 'unmatched', text: 'Nenhum dos assuntos sugeridos serviu' });
+      say('Tudo bem! Escreva *atendente* para falar com a equipe, ou escolha:');
+      goTo(config.start_step);
+      return finish();
+    }
+  }
+
+  // "Isso ajudou?"
+  if (checking && normalize(text).split(' ').length <= 5) {
+    if (matchScore(text, NO) > 0 || normalize(text) === '2') {
+      events.push({ kind: 'not_helped', ref: checking });
+      handoff();
+      return finish();
+    }
+    if (matchScore(text, YES) > 0 || normalize(text) === '1') {
+      events.push({ kind: 'helped', ref: checking });
+      say('Que bom! Se precisar de mais alguma coisa, é só escrever aqui.');
+      return finish();
+    }
+  }
+
+  const orderStep = (step: FlowStep): FlowResult => {
+    const reference = orderReference(text);
+    if (reference) {
+      if (input.found?.order === undefined) return need({ kind: 'order', reference });
+      const status = input.found.order;
+      if (status === 'error') {
+        events.push({ kind: 'order', ref: 'erro' });
+        say('Não consegui consultar seu pedido agora.');
+        handoff();
+        return finish();
+      }
+      if (step.save_as) state.answers[step.save_as] = reference;
+      if (status) {
+        events.push({ kind: 'order', ref: 'encontrado' });
+        state.misses = 0;
+        say(status);
+        goTo(step.next);
+        return finish();
+      }
+      events.push({ kind: 'order', ref: 'nao_encontrado' });
+      state.step = step.id;
+    }
+    state.misses += 1;
+    if (state.misses > config.fallback.max_misses) handoff();
+    else say((reference ? step.invalid_text : '') || step.text);
+    return finish();
+  };
+  /** "cadê meu pedido 2000…": já trouxe o número, não pergunta de novo. */
+  const orderTarget = (id: string | null | undefined): FlowStep | null => {
+    const s = id ? config.steps.find((x) => x.id === id) : null;
+    return s?.kind === 'question' && s.lookup === 'order' && orderReference(text) ? s : null;
+  };
+
+  if (current?.kind === 'question' && current.lookup === 'order') {
+    const c = orderReference(text) ? null : choose([], config.triggers.filter((t) => t.interrupt), text);
+    if (c && 'trigger' in c && !(c.trigger.then === 'goto' && c.trigger.next === current.id)) {
+      state.step = null;
+      useTrigger(c.trigger);
+      return finish();
+    }
+    // Mudou de assunto: responde a dúvida em vez de insistir no número.
+    const digits = (text.match(/\d/g) ?? []).length;
+    if (!c && digits < 4 && normalize(text).length >= 3 && (config.knowledge.enabled || config.products.enabled)) {
+      if (!input.found) return need({ kind: 'search', text });
+      state.step = null;
+      if (useFound(input.found)) return finish();
+      state.step = current.id;
+      events.push({ kind: 'unmatched', text: text.slice(0, 500) });
+    }
+    return orderStep(current);
+  }
+
   if (current?.kind === 'question') {
     const c = choose([], config.triggers.filter((t) => t.interrupt), text);
     if (c && 'trigger' in c) {
@@ -316,8 +487,13 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
     return finish();
   }
   const c = choose(menu?.options ?? [], config.triggers, text);
+  const target = c && orderTarget('option' in c ? c.option.next : c.trigger.then === 'goto' ? c.trigger.next : null);
+  if (target) return orderStep(target);
+  const canSearch = !c && (config.knowledge.enabled || config.products.enabled) && normalize(text).length >= 3;
+  if (canSearch && !input.found) return need({ kind: 'search', text });
   if (c && 'option' in c) useOption(c.option);
   else if (c) useTrigger(c.trigger);
+  else if (canSearch && useFound(input.found!)) return finish();
   else if (isNew) goTo(config.start_step);
   else {
     events.push({ kind: 'unmatched', text: text.slice(0, 500) });

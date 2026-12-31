@@ -12,7 +12,12 @@ import { LockService } from '../../common/lock/lock.service';
 import { OutboundEventsService } from '../../common/messaging-realtime/outbound-events.service';
 import { SupabaseService } from '../../common/supabase/supabase.service';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
+import { AiPersonaService } from '../ai-persona/ai-persona.service';
+import { BridgeService } from '../bridge/bridge.service';
+import { ChatAnswersService } from './chat-answers.service';
 import { normalizeConfig, starterConfig } from './flow-config';
+import { matchProducts, pickAnswers } from './answer-search';
+import { orderText } from './order-text';
 import {
   advance,
   normalize,
@@ -20,6 +25,8 @@ import {
   type FlowAction,
   type FlowConfig,
   type FlowEvent,
+  type FlowFound,
+  type FlowInput,
   type FlowResult,
   type FlowState,
 } from './flow-engine';
@@ -68,6 +75,9 @@ export class ChatFlowsService {
     private readonly businessHours: BusinessHoursService,
     private readonly lock: LockService,
     private readonly llm: LlmService,
+    private readonly answers: ChatAnswersService,
+    private readonly bridge: BridgeService,
+    private readonly personas: AiPersonaService,
   ) {}
 
   private get db() {
@@ -95,7 +105,9 @@ export class ChatFlowsService {
       .maybeSingle();
     if (error) throw new InternalServerErrorException(error.message);
     if (!data) throw new NotFoundException('Roteiro não encontrado');
-    const flow = data as ChatFlow;
+    // Roteiro gravado antes de um campo existir ganha o valor padrão dele.
+    const row = data as ChatFlow;
+    const flow = { ...row, draft: normalizeConfig(row.draft), published: row.published && normalizeConfig(row.published) };
     return { ...flow, problems: validateFlow(flow.draft) };
   }
 
@@ -181,9 +193,11 @@ export class ChatFlowsService {
     if (error) throw new InternalServerErrorException(error.message);
   }
 
-  /** Mesmo motor do atendimento real, sem gravar nem enviar nada. */
-  simulate(body: { draft?: unknown; state?: FlowState | null; text?: string | null; off_hours?: boolean; name?: string }): FlowResult {
-    return advance(normalizeConfig(body.draft), body.state ?? null, {
+  /** Mesmo motor e mesmas consultas do atendimento real, sem gravar nem enviar nada. */
+  async simulate(orgId: string, body: { flow_id?: string; draft?: unknown; state?: FlowState | null; text?: string | null; off_hours?: boolean; name?: string }): Promise<FlowResult> {
+    const flow = body.flow_id ? await this.get(orgId, body.flow_id) : null;
+    const ctx = { orgId, flowId: flow?.id ?? null, channelId: flow?.channel_id ?? null, phone: null };
+    return this.run(ctx, normalizeConfig(body.draft), body.state ?? null, {
       text: typeof body.text === 'string' ? body.text.slice(0, 2000) : null,
       now: new Date(),
       contactName: body.name ?? null,
@@ -224,6 +238,10 @@ export class ChatFlowsService {
       started: count('start'),
       handoffs: count('handoff'),
       not_understood: count('unmatched'),
+      answered: count('answered'),
+      helped: count('helped'),
+      not_helped: count('not_helped'),
+      orders: count('order'),
       options: by('option'),
       triggers: by('trigger'),
       unmatched: unmatched.data ?? [],
@@ -274,7 +292,7 @@ export class ChatFlowsService {
       .maybeSingle();
     if (flowErr) this.logger.warn(`menu: leitura do roteiro falhou: ${flowErr.message}`);
     if (!row?.published) return false;
-    const flow = { id: row.id as string, config: row.published as FlowConfig };
+    const flow = { id: row.id as string, config: normalizeConfig(row.published) };
 
     this.latest.set(conversationId, messageId);
     await sleep(flow.config.delay_seconds * 1000);
@@ -339,8 +357,9 @@ export class ChatFlowsService {
     }
 
     const offHours = !(await this.businessHours.isWithinBusinessHours(orgId).catch(() => true));
-    const contactName = await this.contactName(orgId, conv.contact_id);
-    let result = advance(flow.config, state, { text: text || null, now, contactName, offHours });
+    const { name: contactName, phone } = await this.contact(orgId, conv.contact_id);
+    const ctx = { orgId, flowId: flow.id, channelId: conv.channel_id, phone };
+    let result = await this.run(ctx, flow.config, state, { text: text || null, now, contactName, offHours });
     if (flow.config.ai.enabled && result.events.some((e) => e.kind === 'unmatched')) {
       result = (await this.askAi(orgId, conv, flow.config, state, now)) ?? result;
     }
@@ -356,7 +375,11 @@ export class ChatFlowsService {
     });
     if (saveErr) throw new Error(saveErr.message);
 
-    if (result.reply) await this.send(orgId, conv, result.reply);
+    // Foto antes do texto. Foto que falha não impede a resposta.
+    if (result.reply)
+      for (const url of result.images ?? [])
+        await this.send(orgId, conv, { type: 'image', url }).catch((err) => this.logger.warn(`menu: imagem não enviada: ${errText(err)}`));
+    if (result.reply) await this.send(orgId, conv, { type: 'text', body: result.reply });
     await this.log(orgId, flow.id, conv.id, result.events);
     await this.runActions(orgId, conv, flow.config, result, contactName);
   }
@@ -377,11 +400,58 @@ export class ChatFlowsService {
     return data ? new Date(data.created_at as string) : null;
   }
 
-  private async contactName(orgId: string, contactId: string): Promise<string | null> {
-    const { data } = await this.db.from('contacts').select('name').eq('org_id', orgId).eq('id', contactId).maybeSingle();
+  private async contact(orgId: string, contactId: string): Promise<{ name: string | null; phone: string | null }> {
+    const { data } = await this.db.from('contacts').select('name, phone').eq('org_id', orgId).eq('id', contactId).maybeSingle();
     const name = (data?.name as string | null)?.trim() ?? '';
     // Contato sem nome costuma vir com o próprio telefone.
-    return /\p{L}{2}/u.test(name) ? name : null;
+    return { name: /\p{L}{2}/u.test(name) ? name : null, phone: (data?.phone as string | null) ?? null };
+  }
+
+  /** O motor é puro: quando precisa de um dado, pede; aqui a gente busca e devolve. */
+  private async run(
+    ctx: { orgId: string; flowId: string | null; channelId: string | null; phone: string | null },
+    config: FlowConfig,
+    state: FlowState | null,
+    input: FlowInput,
+  ): Promise<FlowResult> {
+    const first = advance(config, state, input);
+    if (!first.needs) return first;
+    return advance(config, state, { ...input, found: await this.find(ctx, config, first.needs, input.now) });
+  }
+
+  private async find(
+    ctx: { orgId: string; flowId: string | null; channelId: string | null; phone: string | null },
+    config: FlowConfig,
+    needs: NonNullable<FlowResult['needs']>,
+    now: Date,
+  ): Promise<FlowFound> {
+    if (needs.kind === 'order') {
+      try {
+        const order = await this.bridge.getOrderStatus(ctx.orgId, needs.reference, ctx.phone);
+        return { order: order && orderText(order, now) };
+      } catch (err) {
+        this.logger.warn(`menu: pedido não consultado: ${errText(err)}`);
+        return { order: 'error' };
+      }
+    }
+    try {
+      const base = ctx.flowId && config.knowledge.enabled ? await this.answers.published(ctx.orgId, ctx.flowId) : [];
+      if (needs.kind === 'answer') return { answers: base.filter((a) => a.id === needs.id) };
+      const picked = pickAnswers(base, needs.text);
+      if (picked.sure || !config.products.enabled) return { answers: picked.answers };
+      const { storeId } = await this.personas.getAtendimento(ctx.orgId, ctx.channelId);
+      const url = config.products.store_url;
+      const products = matchProducts(await this.bridge.listStoreProducts(ctx.orgId, storeId), needs.text).map((p) => ({
+        name: p.title ?? '',
+        price: p.price,
+        image_url: /^https:\/\//.test(p.thumbnail_url ?? '') ? p.thumbnail_url : null,
+        link: url ? `${url}/produto/${p.id}` : null,
+      }));
+      return products.length ? { products } : { answers: picked.answers };
+    } catch (err) {
+      this.logger.warn(`menu: base não consultada: ${errText(err)}`);
+      return {};
+    }
   }
 
   /**
@@ -612,7 +682,12 @@ export class ChatFlowsService {
     if (error) this.logger.warn(`menu: histórico não gravado: ${error.message}`);
   }
 
-  private async send(orgId: string, conv: Conv, text: string): Promise<void> {
+  private async send(
+    orgId: string,
+    conv: Conv,
+    m: { type: 'text'; body: string } | { type: 'image'; url: string },
+  ): Promise<void> {
+    const content: Record<string, string> = m.type === 'text' ? { body: m.body } : { url: m.url };
     const { data, error } = await this.db
       .from('messages')
       .insert({
@@ -620,9 +695,9 @@ export class ChatFlowsService {
         conversation_id: conv.id,
         direction: 'outbound',
         sender_type: 'bot',
-        content_type: 'text',
-        content: { body: text },
-        plain_text: text,
+        content_type: m.type,
+        content,
+        plain_text: m.type === 'text' ? m.body : null,
         status: 'pending',
         metadata: { source: 'chat_flow' },
       })
@@ -637,8 +712,8 @@ export class ChatFlowsService {
         org_id: orgId,
         channel_id: conv.channel_id as string,
         contact_id: conv.contact_id,
-        content_type: 'text',
-        content: { body: text },
+        content_type: m.type,
+        content,
       });
       patch = { status: 'sent', channel_message_id: sent.channel_message_id };
     } catch (err) {
