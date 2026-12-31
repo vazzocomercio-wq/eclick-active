@@ -41,6 +41,7 @@ import {
   SUMMARIZE_SYSTEM_PROMPT,
   SuggestionResult,
 } from './ai.types';
+import { nomeDoContato, primeiroNome } from '../../common/primeiro-nome.util';
 
 @Injectable()
 export class AiService {
@@ -1784,13 +1785,13 @@ export class AiService {
   ): Promise<ContactSummary | null> {
     const { data } = await this.supabase.adminClient
       .from('contacts')
-      .select('id, name, phone, email, temperature, score, tags, ai_summary')
+      .select('id, name, whatsapp_profile_name, phone, email, temperature, score, tags, ai_summary')
       .eq('org_id', orgId)
       .eq('id', contactId)
       .maybeSingle();
     if (!data) return null;
     return {
-      name: (data.name as string | null) ?? null,
+      name: nomeDoContato(data),
       phone: (data.phone as string | null) ?? null,
       temperature: (data.temperature as string | null) ?? null,
       score: (data.score as number | null) ?? null,
@@ -1845,8 +1846,10 @@ export class AiService {
       lines.push('');
     }
     if (contact) {
+      const first = primeiroNome(contact.name);
       lines.push('Perfil do contato:');
       if (contact.name) lines.push(`- Nome: ${contact.name}`);
+      lines.push(first ? `- Chame de: ${first} (com naturalidade, sem repetir em toda mensagem)` : '- Sem nome de pessoa conhecido: não invente nome');
       if (contact.phone) lines.push(`- Telefone: ${contact.phone}`);
       if (contact.temperature) lines.push(`- Temperatura: ${contact.temperature}`);
       if (contact.score !== null) lines.push(`- Score: ${contact.score}/100`);

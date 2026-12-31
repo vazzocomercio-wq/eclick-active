@@ -145,7 +145,7 @@ export const chatFlowsApi = {
   publish: (id: string) => api.post<ChatFlow>(`/chat-flows/${id}/publish`),
   setActive: (id: string, active: boolean) => api.post<ChatFlow>(`/chat-flows/${id}/active`, { active }),
   remove: (id: string) => api.delete<void>(`/chat-flows/${id}`),
-  simulate: (input: { flow_id: string; draft: FlowConfig; state: unknown; text: string | null; off_hours: boolean }) =>
+  simulate: (input: { flow_id: string; draft: FlowConfig; state: unknown; text: string | null; off_hours: boolean; name?: string }) =>
     api.post<SimulationResult>('/chat-flows/simulate', input),
   insights: (id: string) => api.get<FlowInsights>(`/chat-flows/${id}/insights`),
   resolveUnmatched: (eventId: string) => api.post<void>(`/chat-flows/events/${eventId}/resolve`),

@@ -24,6 +24,7 @@ import type {
   AvailabilitySlot,
   TagDefinition,
 } from '@eclick-active/shared';
+import { nomeDoContato, primeiroNome } from '../../common/primeiro-nome.util';
 
 const HISTORY_MAX_MESSAGES = 6;
 
@@ -543,10 +544,12 @@ export class AiConciergeService {
       // (só primeiro nome, mais natural pra cumprimento) — usa pushName
       // do WhatsApp quando contato vem de inbound do Baileys.
       const name = await this.fetchContactName(orgId, conversation.contact_id);
-      const firstName = name ? (name.trim().split(/\s+/)[0] ?? name) : '';
+      const firstName = primeiroNome(name) ?? '';
       greeting = customGreeting
         .replaceAll('{{contact.name}}', name ?? '')
         .replaceAll('{{contact.first_name}}', firstName);
+      // Sem nome, "Oi, !" vira "Oi!".
+      if (!firstName) greeting = greeting.replace(/[ \t]*,?[ \t]+([,!?.])/g, '$1').replace(/,([!?.])/g, '$1');
     } else {
       // Sem greeting customizada — gera na hora baseada na persona.
       // LlmService já loga em ai_interactions com feature='concierge_greeting'.
@@ -722,9 +725,10 @@ NÃO use emojis em excesso (máximo 1).
 NÃO faça perguntas múltiplas.
 Retorne APENAS o texto da mensagem, sem aspas, sem explicações.`;
 
-    const user = contactName
-      ? `Cliente: ${contactName}`
-      : 'Cliente novo (sem nome conhecido)';
+    const firstName = primeiroNome(contactName);
+    const user = firstName
+      ? `Cliente: ${firstName} (cumprimente pelo nome)`
+      : 'Cliente novo (sem nome conhecido: não invente nome)';
 
     try {
       const res = await this.llm.chat({
@@ -1170,8 +1174,7 @@ Retorne APENAS o texto da mensagem, sem aspas, sem explicações.`;
 
     // Pega só o primeiro nome pra IA usar de forma natural
     // ("Maria Silva" → "Maria"), sem soar formal demais.
-    const getFirstName = (full: string): string =>
-      full.trim().split(/\s+/)[0] ?? full;
+    const firstName = primeiroNome(contactName);
 
     const pipelinesText = pipelines
       .map((p) => {
@@ -1231,7 +1234,7 @@ DIRETRIZES DA PERSONA (use isso pra saber QUAIS informações coletar e COMO con
 ${guidelinesText || '(sem guidelines explícitas — use senso comum no tom da persona)'}
 ═══════════════════════════════════════════
 
-CLIENTE: ${contactName ? `${contactName} (use o primeiro nome com naturalidade — ex: "Tudo bem, ${getFirstName(contactName)}?", sem repetir em toda mensagem)` : '(sem nome cadastrado — não invente nome, use linguagem neutra)'}
+CLIENTE: ${firstName ? `${firstName} (use o nome com naturalidade — ex: "Tudo bem, ${firstName}?", sem repetir em toda mensagem)` : '(sem nome cadastrado — não invente nome, use linguagem neutra)'}
 
 CONTEXTO DA EMPRESA:
 ${businessContext || '(sem contexto detalhado)'}
@@ -2285,12 +2288,11 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
   ): Promise<string | null> {
     const { data } = await this.supabase.adminClient
       .from('contacts')
-      .select('name')
+      .select('name, whatsapp_profile_name')
       .eq('org_id', orgId)
       .eq('id', contactId)
       .maybeSingle();
-    const name = (data as { name: string | null } | null)?.name?.trim();
-    return name && name.length > 0 ? name : null;
+    return nomeDoContato(data);
   }
 
   private async loadPipelines(

@@ -129,3 +129,12 @@ test('lixo do navegador vira um roteiro inteiro', () => {
     assert.ok(n.handoff.pause_hours <= 168);
   }
 });
+test('sem nome conhecido a frase fecha sozinha', () => {
+  const say = (greeting: string, contactName: string | null) =>
+    advance({ ...starterConfig(), greeting }, null, { text: 'oi', now: new Date(), contactName }).reply!.split('\n\n')[0];
+  assert.equal(say('Oi, {{nome}}! Aqui é a loja.', 'MARIA 🌸'), 'Oi, Maria! Aqui é a loja.');
+  assert.equal(say('Oi, {{nome}}! Aqui é a loja.', '🔥'), 'Oi! Aqui é a loja.');
+  assert.equal(say('Oi {{nome}}, tudo bem?', null), 'Oi, tudo bem?');
+  assert.equal(say('{{nome}}, seu pedido saiu.', null), 'Seu pedido saiu.');
+  assert.equal(say('Certo! {{ nome }}, já volto.', null), 'Certo! Já volto.');
+});

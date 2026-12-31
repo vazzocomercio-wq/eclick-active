@@ -1688,7 +1688,11 @@ export class BaileysSession {
       whatsapp_verified_at: new Date().toISOString(),
       whatsapp_jid: waJid,
     };
-    if (senderName) patch.whatsapp_profile_name = senderName;
+    if (senderName) {
+      patch.whatsapp_profile_name = senderName;
+      // Contato criado sem nome ganha o do perfil; nome já preenchido fica.
+      await getSupabase().from('contacts').update({ name: senderName }).eq('id', contactId).is('name', null);
+    }
 
     const { error } = await getSupabase()
       .from('contacts')

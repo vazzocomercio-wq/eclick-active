@@ -25,6 +25,7 @@ export function Simulator({ flowId, config }: { flowId: string; config: FlowConf
   const [lines, setLines] = useState<Line[]>([]);
   const [text, setText] = useState('');
   const [offHours, setOffHours] = useState(false);
+  const [name, setName] = useState('João Silva');
   const [busy, setBusy] = useState(false);
   const state = useRef<unknown>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -39,7 +40,7 @@ export function Simulator({ flowId, config }: { flowId: string; config: FlowConf
     setText('');
     setLines((l) => [...l, { who: 'cliente', text: message ?? 'Foto' }]);
     try {
-      const r = await chatFlowsApi.simulate({ flow_id: flowId, draft: config, state: state.current, text: message, off_hours: offHours });
+      const r = await chatFlowsApi.simulate({ flow_id: flowId, draft: config, state: state.current, text: message, off_hours: offHours, name });
       state.current = r.state;
       const extra: Line[] = r.reply
         ? [...(r.images ?? []).map((image): Line => ({ who: 'robo', text: '', image })), { who: 'robo', text: r.reply }]
@@ -122,6 +123,10 @@ export function Simulator({ flowId, config }: { flowId: string; config: FlowConf
         <Switch label="Simular fora do horário" checked={offHours} onChange={setOffHours} />
         Simular fora do horário
       </div>
+      <label className="flex items-center gap-2 border-t border-border px-4 py-2.5 text-xs text-muted-foreground">
+        <span className="shrink-0">Nome no WhatsApp</span>
+        <Input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Vazio: cliente sem nome" className="h-8" />
+      </label>
     </aside>
   );
 }
