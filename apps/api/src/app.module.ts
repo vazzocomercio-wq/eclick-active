@@ -17,6 +17,7 @@ import { AlertsModule } from './modules/alerts/alerts.module';
 import { BridgeModule } from './modules/bridge/bridge.module';
 import { AiModule } from './modules/ai/ai.module';
 import { AiPersonaModule } from './modules/ai-persona/ai-persona.module';
+import { ChatFlowsModule } from './modules/chat-flows/chat-flows.module';
 import { AiSkillsModule } from './modules/ai-skills/ai-skills.module';
 import { AiTestModule } from './modules/ai-test/ai-test.module';
 import { AppointmentsModule } from './modules/appointments/appointments.module';
@@ -76,6 +77,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     TagsModule,
     KnowledgeModule,
     AiPersonaModule,
+    ChatFlowsModule,
     AiSkillsModule,
     BusinessHoursModule,
     AiModule,

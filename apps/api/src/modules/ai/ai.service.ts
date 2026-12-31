@@ -14,6 +14,7 @@ import { AiSkillsService } from '../ai-skills/ai-skills.service';
 import { AppointmentsService } from '../appointments/appointments.service';
 import { AnthropicClient } from './anthropic.client';
 import { AiConciergeService } from './ai-concierge.service';
+import { ChatFlowsService } from '../chat-flows/chat-flows.service';
 import { DataCollectionService } from './data-collection.service';
 import { ProductInterestService } from './product-interest.service';
 import { SacAiService } from '../sac/sac-ai.service';
@@ -59,6 +60,7 @@ export class AiService {
     private readonly sacAi: SacAiService,
     private readonly sacTickets: SacTicketsService,
     private readonly productInterest: ProductInterestService,
+    private readonly chatFlows: ChatFlowsService,
   ) {}
 
   // ──────────────────────────────────────────────────────────
@@ -1145,6 +1147,12 @@ export class AiService {
     conversationId: string,
     messageId: string,
   ): Promise<void> {
+    // Atendimento por menu primeiro, sem esperar a IA abaixo. Só quando o canal
+    // não tem menu ligado é que o Concierge entra (no fim deste método).
+    const menu = this.chatFlows.handle(orgId, conversationId, messageId).catch((err) => {
+      this.logger.warn(`chat flow failed: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
     try {
       // Gate passivo por org: classify + suggest rodam em TODA mensagem inbound
       // e geram custo mesmo sem atendente olhando. Uma org pode desligar via
@@ -1221,7 +1229,10 @@ export class AiService {
       // Decide se manda saudação automática (1ª msg) ou roteia o lead pra
       // pipeline+stage certo (2ª msg). Roda só quando ai_concierge.enabled
       // está ligado nos settings da org.
-      void this.concierge.handle(orgId, conversationId, messageId).catch((err) => {
+      // Canal com atendimento por menu ligado nunca passa por aqui.
+      void menu.then((handled) =>
+        handled ? undefined : this.concierge.handle(orgId, conversationId, messageId),
+      ).catch((err) => {
         this.logger.warn(
           `concierge handle failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
         );

@@ -348,7 +348,10 @@ export class BaileysSession {
           return;
         }
         for (const msg of m.messages) {
-          void this.handleInboundCandidate(msg);
+          // 'notify' + fromMe = a equipe respondeu pelo celular. O que ESTE
+          // sistema envia volta como 'append' e já está gravado.
+          if (msg.key.fromMe && m.type === 'notify') void this.persistFromPhone(msg);
+          else void this.handleInboundCandidate(msg);
         }
       });
 
@@ -1151,6 +1154,94 @@ export class BaileysSession {
         channel_type: 'whatsapp_free',
         message_text: parsed.kind === 'text' ? parsed.body : '',
       });
+    }
+  }
+
+  /**
+   * Resposta dada pela equipe direto no celular: entra na conversa como mensagem
+   * de atendente, para o histórico ficar completo e o robô não falar por cima.
+   * Só em conversa que já existe — conversa pessoal do aparelho não é importada.
+   */
+  private async persistFromPhone(msg: WAMessage): Promise<void> {
+    try {
+      const jid = msg.key.remoteJid ?? '';
+      if (!jid.endsWith('@s.whatsapp.net') && !jid.endsWith('@lid')) return;
+      const parsed = msg.message ? extractContent(msg.message) : null;
+      if (!parsed || !msg.key.id) return;
+      const supabase = getSupabase();
+      const { data: byJid } = await supabase
+        .from('contacts')
+        .select('id')
+        .eq('org_id', this.ctx.orgId)
+        .eq('channel_profiles->whatsapp->>wa_jid', jid)
+        .limit(1);
+      let contactId = byJid?.[0]?.id as string | undefined;
+      const phone = jid.endsWith('@s.whatsapp.net') ? extractPhoneFromJid(jid) : null;
+      if (!contactId && phone) {
+        const { data: byPhone } = await supabase
+          .from('contacts')
+          .select('id')
+          .eq('org_id', this.ctx.orgId)
+          .eq('phone', phone)
+          .limit(1);
+        contactId = byPhone?.[0]?.id as string | undefined;
+      }
+      if (!contactId) return;
+      const { data: conv } = await supabase
+        .from('conversations')
+        .select('id')
+        .eq('org_id', this.ctx.orgId)
+        .eq('contact_id', contactId)
+        .eq('channel_id', this.ctx.channelId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!conv) return;
+      const { data: known } = await supabase
+        .from('messages')
+        .select('id')
+        .eq('org_id', this.ctx.orgId)
+        .eq('conversation_id', conv.id)
+        .eq('channel_message_id', msg.key.id)
+        .limit(1);
+      if (known?.length) return;
+      const tsSec = longToNumber(msg.messageTimestamp);
+      const { data: inserted, error } = await supabase
+        .from('messages')
+        .insert({
+          org_id: this.ctx.orgId,
+          conversation_id: conv.id,
+          direction: 'outbound',
+          sender_type: 'agent',
+          sender_id: null,
+          content_type: parsed.kind,
+          content: parsed,
+          plain_text: parsed.kind === 'text' ? parsed.body : null,
+          channel_message_id: msg.key.id,
+          status: 'sent',
+          is_internal_note: false,
+          metadata: { source: 'whatsapp_phone' },
+          created_at: tsSec > 0 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString(),
+        })
+        .select('*')
+        .single();
+      if (error) {
+        if ((error as { code?: string }).code !== '23505')
+          // eslint-disable-next-line no-console
+          console.warn(`[baileys ${this.ctx.channelId}] resposta pelo celular não gravada: ${error.message}`);
+        return;
+      }
+      void broadcastRealtime({
+        org_id: this.ctx.orgId,
+        event: 'message:new',
+        payload: { conversation_id: conv.id, message: inserted },
+      });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error(
+        `[baileys ${this.ctx.channelId}] persistFromPhone erro:`,
+        err instanceof Error ? err.message : err,
+      );
     }
   }
 
