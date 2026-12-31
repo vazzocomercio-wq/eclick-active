@@ -66,6 +66,8 @@ interface DetectArgs {
    * Quando ausente, o service busca sozinho.
    */
   metadata?: Record<string, unknown> | null;
+  /** Loja secundária do canal; null = principal. Limita os produtos oferecidos. */
+  storeId: string | null;
 }
 
 /** Máximo de candidatos enviados pro Haiku escolher. */
@@ -249,7 +251,7 @@ export class ProductInterestService {
     // Já tem produto RESOLVIDO e o texto novo não traz termo de produto
     // fora do título/sku/termos já casados → reusa sem LLM/busca.
     if (existing?.product_id && !hasNewTerms(terms, existing)) {
-      return this.maybeRefreshStock(args.orgId, args.conversationId, existing);
+      return this.maybeRefreshStock(args.orgId, args.conversationId, existing, args.storeId);
     }
 
     // Sem interesse pendente e sem termos → não tem o que buscar.
@@ -270,6 +272,7 @@ export class ProductInterestService {
         args.orgId,
         terms.slice(0, MAX_SEARCH_TERMS),
         24,
+        args.storeId,
       );
       candidates = rankByTermHits(candidates, terms).slice(0, MAX_SEARCH_CANDIDATES);
     }
@@ -332,7 +335,7 @@ export class ProductInterestService {
     if (decision.decision === 'single' && decision.product_id) {
       const product = candidates.find((c) => c.id === decision.product_id);
       if (!product) return existing;
-      const meta = await this.resolveProductMeta(args.orgId, product, terms);
+      const meta = await this.resolveProductMeta(args.orgId, product, terms, args.storeId);
       await this.persist(args.orgId, args.conversationId, meta);
       this.logger.log(
         `product-interest: match único conv=${args.conversationId} product=${meta.product_id} "${shortTitle(meta.title ?? '')}"`,
@@ -465,12 +468,13 @@ ${args.latestText.slice(0, 500)}
     orgId: string,
     product: SaasProduct,
     terms: string[],
+    storeId: string | null,
   ): Promise<ProductInterestMeta> {
     // Row veio dos candidatos pendentes (sem description/metadata)?
     // Re-busca a row completa na view pra ter descrição/atributos.
     let full = product;
     if (product.created_at === '' && !product.description) {
-      const fresh = await this.bridge.getProductById(orgId, product.id);
+      const fresh = await this.bridge.getProductById(orgId, product.id, storeId);
       if (fresh) full = fresh;
     }
     const description = (full.description ?? '').trim();
@@ -502,13 +506,14 @@ ${args.latestText.slice(0, 500)}
     orgId: string,
     conversationId: string,
     meta: ProductInterestMeta,
+    storeId: string | null,
   ): Promise<ProductInterestMeta> {
     try {
       const age = Date.now() - new Date(meta.matched_at).getTime();
       if (!Number.isFinite(age) || age < STOCK_REFRESH_TTL_MS || !meta.product_id) {
         return meta;
       }
-      const fresh = await this.bridge.getProductById(orgId, meta.product_id);
+      const fresh = await this.bridge.getProductById(orgId, meta.product_id, storeId);
       if (!fresh) return meta;
       const updated: ProductInterestMeta = {
         ...meta,

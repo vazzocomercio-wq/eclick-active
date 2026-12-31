@@ -155,12 +155,6 @@ export class ReEngagementService {
     const settings = await this.getSettings(orgId);
     if (!settings.enabled) return { processed: 0, sent: 0, skipped: 0 };
 
-    const persona = await this.persona.getDefault(orgId).catch(() => null);
-    if (!persona) {
-      this.logger.debug(`re-engagement org=${orgId} sem persona default — skip`);
-      return { processed: 0, sent: 0, skipped: 0 };
-    }
-
     const eligible = await this.findEligibleConversations(orgId, settings, 25);
     if (eligible.length === 0) return { processed: 0, sent: 0, skipped: 0 };
 
@@ -169,7 +163,8 @@ export class ReEngagementService {
 
     for (const conv of eligible) {
       try {
-        const ok = await this.attemptReEngage(orgId, conv, persona);
+        const { persona } = await this.persona.getAtendimento(orgId, conv.channel_id);
+        const ok = persona !== null && (await this.attemptReEngage(orgId, conv, persona));
         if (ok) sent++;
         else skipped++;
       } catch (err) {

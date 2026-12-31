@@ -17,6 +17,7 @@ import { OutboundWebhookService } from './outbound/outbound-webhook.service';
 import { ContactsModule } from '../contacts/contacts.module';
 import { ConversationsModule } from '../conversations/conversations.module';
 import { AiModule } from '../ai/ai.module';
+import { AiPersonaModule } from '../ai-persona/ai-persona.module';
 import { AutomationsModule } from '../automations/automations.module';
 
 /**
@@ -26,7 +27,7 @@ import { AutomationsModule } from '../automations/automations.module';
  */
 @Global()
 @Module({
-  imports: [ContactsModule, ConversationsModule, AiModule, AutomationsModule],
+  imports: [ContactsModule, ConversationsModule, AiModule, AiPersonaModule, AutomationsModule],
   controllers: [
     ZapiWebhookController,
     OutboundWebhookController,

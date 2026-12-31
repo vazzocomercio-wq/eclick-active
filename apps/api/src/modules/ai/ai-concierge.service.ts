@@ -289,7 +289,14 @@ export class AiConciergeService {
       // Sinaliza "IA está digitando…" pro frontend ANTES de carregar
       // contexto pesado (loadHistory + Anthropic call). Reduz percepção
       // de latência — user vê feedback imediato em vez de re-mandar msg.
-      const personaActive = await this.persona.getDefault(orgId).catch(() => null);
+      const conv = await this.loadConversation(orgId, conversationId);
+      if (!conv) return;
+
+      const atendimento = await this.persona.getAtendimento(orgId, conv.channel_id);
+      const { persona: personaActive, storeId } = atendimento;
+      if (atendimento.businessContext !== null) {
+        settings.business_context = atendimento.businessContext;
+      }
       if (settings.auto_reply) {
         this.events.emitToOrg(orgId, 'concierge:typing', {
           conversation_id: conversationId,
@@ -298,9 +305,6 @@ export class AiConciergeService {
         });
         typingSignaled = true;
       }
-
-      const conv = await this.loadConversation(orgId, conversationId);
-      if (!conv) return;
 
       let state: ConciergeState =
         (conv.metadata as { concierge_state?: ConciergeState })?.concierge_state ?? 'idle';
@@ -375,6 +379,7 @@ export class AiConciergeService {
           conversationId,
           latestText: message.plain_text,
           metadata: conv.metadata,
+          storeId,
         });
         productContext = this.productInterest.buildPromptBlock(productInterest);
       } catch (err) {
@@ -390,7 +395,8 @@ export class AiConciergeService {
       // consome o turno e o concierge não faz mais nada.
       // FAIL-OPEN: qualquer erro aqui loga e segue o fluxo normal.
       try {
-        const saleFlow = this.resolveSaleFlow();
+        // Fechamento automático cobra pela loja principal: outra loja vai pra equipe.
+        const saleFlow = storeId ? null : this.resolveSaleFlow();
         if (saleFlow) {
           const consumed = await saleFlow.maybeHandleTurn({
             orgId,
@@ -431,6 +437,7 @@ export class AiConciergeService {
           settings,
           persona: personaActive,
           productContext,
+          storeId,
         });
       } else if (state === 'awaiting_slot_choice') {
         await this.handleSlotChoice({
@@ -763,15 +770,16 @@ Retorne APENAS o texto da mensagem, sem aspas, sem explicações.`;
     persona: AiAgentPersona;
     /** Bloco "PRODUTO DE INTERESSE" ('' quando não há). */
     productContext?: string;
+    storeId: string | null;
   }): Promise<void> {
-    const { orgId, conversationId, conversation, messageText, settings, persona } = args;
+    const { orgId, conversationId, conversation, messageText, settings, persona, storeId } = args;
 
     // 1. Card na PRIMEIRA etapa do funil default — independente do que a
     //    IA decidir, atendente humano vê o lead aparecendo no /funis assim
     //    que ele responde a primeira pergunta. Etapas subsequentes são
     //    movidas pela IA do Concierge via upsertDealForRoute quando ela
     //    decide rotear (com pipeline+stage específicos).
-    void this.ensureDealAtFirstStage(orgId, conversation.contact_id).catch(
+    void this.ensureDealAtFirstStage(orgId, conversation.contact_id, storeId).catch(
       (err: unknown) =>
         this.logger.warn(
           `concierge: ensureDealAtFirstStage falhou: ${err instanceof Error ? err.message : String(err)}`,
@@ -779,7 +787,7 @@ Retorne APENAS o texto da mensagem, sem aspas, sem explicações.`;
     );
 
     // 2. Carrega pipelines com stages
-    const pipelines = await this.loadPipelines(orgId);
+    const pipelines = await this.loadPipelines(orgId, storeId);
     if (pipelines.length === 0) {
       this.logger.warn(`concierge: org ${orgId} sem pipelines — não pode rotear`);
       await this.setConciergeState(orgId, conversationId, 'routed');
@@ -937,6 +945,7 @@ Retorne APENAS o texto da mensagem, sem aspas, sem explicações.`;
       reasoning: decision.reasoning,
       intentLabel: decision.intent_label ?? 'sem_label',
       tags: decision.tags,
+      storeId,
     });
 
     // Atualiza temperatura + propaga as tags semânticas pro CONTATO também.
@@ -1511,20 +1520,23 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
   private async ensureDealAtFirstStage(
     orgId: string,
     contactId: string,
+    storeId: string | null,
   ): Promise<string | null> {
-    // Já tem deal aberto?
+    const deOutraLoja = await this.persona.funisDeOutraLoja(orgId, storeId);
+    // Já tem deal aberto nesta loja?
     const { data: existing } = await this.supabase.adminClient
       .from('deals')
       .select('id')
       .eq('org_id', orgId)
       .eq('contact_id', contactId)
+      .not('pipeline_id', 'in', `(${deOutraLoja.join(',')})`)
       .is('won_at', null)
       .is('lost_at', null)
       .limit(1)
       .maybeSingle();
     if (existing?.id) return existing.id as string;
 
-    const pipelines = await this.loadPipelines(orgId);
+    const pipelines = await this.loadPipelines(orgId, storeId);
     if (pipelines.length === 0) return null;
 
     // Pipeline default; fallback pro primeiro
@@ -1580,14 +1592,17 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
     reasoning: string;
     intentLabel: string;
     tags: string[];
+    storeId: string | null;
   }): Promise<boolean> {
     const { orgId, contactId, pipelineId, stageId, reasoning, intentLabel, tags } = args;
+    const deOutraLoja = await this.persona.funisDeOutraLoja(orgId, args.storeId);
 
     const { data: existing } = await this.supabase.adminClient
       .from('deals')
       .select('id, tags')
       .eq('org_id', orgId)
       .eq('contact_id', contactId)
+      .not('pipeline_id', 'in', `(${deOutraLoja.join(',')})`)
       .is('won_at', null)
       .is('lost_at', null)
       .limit(1)
@@ -1676,7 +1691,9 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
     const settings = await this.loadSettings(args.orgId);
     if (!settings.enabled) return { proposed: false, reason: 'concierge_disabled' };
     if (!settings.auto_reply) return { proposed: false, reason: 'auto_reply_off' };
-    const persona = await this.persona.getDefault(args.orgId).catch(() => null);
+    const { persona } = await this.persona
+      .getAtendimento(args.orgId, args.conversation.channel_id)
+      .catch(() => ({ persona: null }));
     if (!persona) return { proposed: false, reason: 'no_persona' };
 
     const ok = await this.proposeSlotsAndPersist({
@@ -2276,7 +2293,11 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
     return name && name.length > 0 ? name : null;
   }
 
-  private async loadPipelines(orgId: string): Promise<PipelineWithStages[]> {
+  private async loadPipelines(
+    orgId: string,
+    storeId: string | null,
+  ): Promise<PipelineWithStages[]> {
+    const deOutraLoja = await this.persona.funisDeOutraLoja(orgId, storeId);
     const { data: pipes } = await this.supabase.adminClient
       .from('pipelines')
       .select('id, name, description, is_default')
@@ -2285,12 +2306,14 @@ Decida o roteamento seguindo apenas as regras de sistema.`;
       .order('is_default', { ascending: false })
       .order('name');
 
-    const pipelines = (pipes ?? []) as Array<{
-      id: string;
-      name: string;
-      description: string | null;
-      is_default: boolean;
-    }>;
+    const pipelines = (
+      (pipes ?? []) as Array<{
+        id: string;
+        name: string;
+        description: string | null;
+        is_default: boolean;
+      }>
+    ).filter((p) => !deOutraLoja.includes(p.id));
 
     if (pipelines.length === 0) return [];
 
