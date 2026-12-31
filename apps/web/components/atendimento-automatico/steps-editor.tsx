@@ -194,14 +194,27 @@ export function StepsEditor({
           {step.kind === 'question' && (
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Aceita como resposta">
-                <Select value={step.validation} onChange={(e) => patch({ validation: e.target.value as FlowStep['validation'] })}>
+                <Select
+                  value={step.lookup === 'order' ? 'order' : step.validation}
+                  onChange={(e) =>
+                    patch(
+                      e.target.value === 'order'
+                        ? { lookup: 'order', validation: 'any' }
+                        : { lookup: null, validation: e.target.value as FlowStep['validation'] },
+                    )
+                  }
+                >
                   <option value="any">Qualquer texto ou foto</option>
                   <option value="number">Precisa ter um número</option>
                   <option value="email">E-mail</option>
+                  <option value="order">Número do pedido (consulta e informa a situação)</option>
                 </Select>
               </Field>
-              {step.validation !== 'any' && (
-                <Field label="Se vier em outro formato" hint="Insiste duas vezes e depois aceita.">
+              {(step.lookup === 'order' || step.validation !== 'any') && (
+                <Field
+                  label={step.lookup === 'order' ? 'Se não achar o pedido' : 'Se vier em outro formato'}
+                  hint={step.lookup === 'order' ? 'Depois de algumas tentativas, chama a equipe.' : 'Insiste duas vezes e depois aceita.'}
+                >
                   <Input
                     value={step.invalid_text ?? ''}
                     placeholder="Ex.: Pode mandar só o número?"

@@ -8,7 +8,7 @@ import { chatFlowsApi, type FlowConfig } from '@/lib/api/chat-flows';
 import { cn } from '@/lib/utils';
 import { Switch, describeAction } from './fields';
 
-type Line = { who: 'cliente' | 'robo' | 'sistema'; text: string };
+type Line = { who: 'cliente' | 'robo' | 'sistema'; text: string; image?: string };
 
 /** *negrito* do WhatsApp. */
 function Rich({ text }: { text: string }) {
@@ -21,7 +21,7 @@ function Rich({ text }: { text: string }) {
   );
 }
 
-export function Simulator({ config }: { config: FlowConfig }) {
+export function Simulator({ flowId, config }: { flowId: string; config: FlowConfig }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [text, setText] = useState('');
   const [offHours, setOffHours] = useState(false);
@@ -39,10 +39,10 @@ export function Simulator({ config }: { config: FlowConfig }) {
     setText('');
     setLines((l) => [...l, { who: 'cliente', text: message ?? 'Foto' }]);
     try {
-      const r = await chatFlowsApi.simulate({ draft: config, state: state.current, text: message, off_hours: offHours });
+      const r = await chatFlowsApi.simulate({ flow_id: flowId, draft: config, state: state.current, text: message, off_hours: offHours });
       state.current = r.state;
       const extra: Line[] = r.reply
-        ? [{ who: 'robo', text: r.reply }]
+        ? [...(r.images ?? []).map((image): Line => ({ who: 'robo', text: '', image })), { who: 'robo', text: r.reply }]
         : [{ who: 'sistema', text: 'O robô fica calado: a equipe está atendendo.' }];
       const did = [...r.actions.map(describeAction), ...(r.events.some((e) => e.kind === 'handoff') ? ['Passa para a equipe'] : [])];
       if (did.length) extra.push({ who: 'sistema', text: did.join(' · ') });
@@ -79,7 +79,7 @@ export function Simulator({ config }: { config: FlowConfig }) {
           <div className="m-auto flex flex-col items-center gap-3 text-center text-sm text-muted-foreground">
             Escreva como se fosse o cliente.
             <div className="flex flex-wrap justify-center gap-2">
-              {['Oi', 'Quanto custa?', 'Quero falar com alguém'].map((s) => (
+              {['Oi', 'O bico entupiu', 'Onde está meu pedido?'].map((s) => (
                 <Button key={s} variant="outline" size="sm" onClick={() => send(s)}>
                   {s}
                 </Button>
@@ -97,7 +97,8 @@ export function Simulator({ config }: { config: FlowConfig }) {
               l.who === 'sistema' && 'max-w-full self-center px-0 py-0 text-center text-xs text-muted-foreground',
             )}
           >
-            <Rich text={l.text} />
+            {/* eslint-disable-next-line @next/next/no-img-element -- endereço livre */}
+            {l.image ? <img src={l.image} alt="Imagem enviada ao cliente" className="max-h-64 rounded" /> : <Rich text={l.text} />}
           </div>
         ))}
         <div ref={end} />

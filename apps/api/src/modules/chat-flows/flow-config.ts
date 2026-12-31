@@ -29,6 +29,9 @@ export function normalizeConfig(input: unknown): FlowConfig {
   const fallback = obj(c.fallback);
   const handoff = obj(c.handoff);
   const ai = obj(c.ai);
+  const knowledge = obj(c.knowledge);
+  const products = obj(c.products);
+  const storeUrl = str(products.store_url, 200).trim().replace(/\/+$/, '');
   return {
     greeting: str(c.greeting),
     start_step: str(c.start_step, 80),
@@ -51,6 +54,7 @@ export function normalizeConfig(input: unknown): FlowConfig {
         save_as: str(s.save_as, 40).replace(/[^\w]/g, '_') || str(s.id, 40).replace(/[^\w]/g, '_'),
         validation: oneOf(s.validation, ['any', 'number', 'email'] as const, 'any'),
         invalid_text: str(s.invalid_text),
+        lookup: s.lookup === 'order' ? 'order' : null,
       };
     }),
     triggers: list(c.triggers, 200).map((raw): FlowTrigger => {
@@ -77,6 +81,15 @@ export function normalizeConfig(input: unknown): FlowConfig {
     },
     reset_hours: num(c.reset_hours, 1, 720, 24),
     delay_seconds: num(c.delay_seconds, 0, 30, 4),
+    knowledge: {
+      enabled: knowledge.enabled === true,
+      check_text: str(knowledge.check_text, 300) || 'Isso ajudou? *1* Sim  *2* Não, quero falar com a equipe',
+    },
+    products: {
+      enabled: products.enabled === true,
+      show_price: products.show_price === true,
+      store_url: /^https:\/\/[^\s]+$/.test(storeUrl) ? storeUrl : '',
+    },
     ai: {
       enabled: ai.enabled === true,
       instructions: str(ai.instructions, 8000),

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../../common/supabase/supabase.service';
+import type { OrderStatus } from '../chat-flows/order-text';
 import {
   SaasOrder,
   SaasProduct,
@@ -372,6 +373,36 @@ export class BridgeService {
       this.log.warn(`listCanvaDesigns falhou para ${activeOrgId}: ${String(err)}`);
       return [];
     }
+  }
+
+  /** Situação de um pedido na separação e no transporte (só leitura).
+   *  null = pedido não encontrado; lança quando a consulta falha. */
+  async getOrderStatus(activeOrgId: string, reference: string, phone: string | null): Promise<OrderStatus | null> {
+    const cfg = this.saasInternalConfig();
+    const saasOrgId = await this.resolveSaasOrgId(activeOrgId);
+    if (!cfg || !saasOrgId) throw new Error('ligação com o e-Click não configurada');
+    const res = await fetch(`${cfg.baseUrl}/internal/order-status`, {
+      method: 'POST',
+      headers: { 'X-Internal-Key': cfg.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ saas_org_id: saasOrgId, reference, phone }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new Error(`consulta de pedido: ${res.status}`);
+    return ((await res.json()) as { order: OrderStatus | null }).order;
+  }
+
+  /** Vitrine inteira de uma loja, para o atendimento por menu procurar nela. */
+  async listStoreProducts(activeOrgId: string, storeId: string | null): Promise<SaasProduct[]> {
+    const saasOrgId = await this.resolveSaasOrgId(activeOrgId);
+    if (!saasOrgId || !(await this.hasSaasIntegration(saasOrgId))) return [];
+    const { data, error } = await this.supabase.adminClient
+      .from('v_atendimento_products')
+      .select('id,title,price,thumbnail_url')
+      .eq('organization_id', saasOrgId)
+      .filter('store_id', storeId ? 'eq' : 'is', storeId ?? 'null')
+      .limit(1000);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as unknown as SaasProduct[];
   }
 
   /** Exporta um design do Canva como imagem https estável (via SaaS). */

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Check, Zap } from 'lucide-react';
+import { BookOpen, Check, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -32,7 +32,7 @@ function Ranking({ title, rows, empty }: { title: string; rows: Array<{ label: s
   );
 }
 
-export function Insights({ flowId, config, onTeach }: { flowId: string; config: FlowConfig; onTeach: (phrase: string) => void }) {
+export function Insights({ flowId, config, onTeach, onAnswer }: { flowId: string; config: FlowConfig; onTeach: (phrase: string) => void; onAnswer: (phrase: string) => Promise<boolean> }) {
   const [data, setData] = useState<FlowInsights | null>(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(async () => {
@@ -77,11 +77,14 @@ export function Insights({ flowId, config, onTeach }: { flowId: string; config: 
 
   return (
     <div className="flex flex-col gap-8">
-      <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-card">
+      <dl className="grid grid-cols-2 divide-x sm:grid-cols-3 xl:grid-cols-6 divide-border rounded-lg border border-border bg-card">
         {[
           ['Conversas atendidas', data.started],
           ['Passadas para a equipe', data.handoffs],
           ['Não entendeu', data.not_understood],
+          ['Dúvidas respondidas', data.answered],
+          ['Disseram que ajudou', `${data.helped} de ${data.helped + data.not_helped}`],
+          ['Pedidos consultados', data.orders],
         ].map(([label, value]) => (
           <div key={label} className="px-4 py-3">
             <dt className="text-xs text-muted-foreground">{label}</dt>
@@ -93,7 +96,7 @@ export function Insights({ flowId, config, onTeach }: { flowId: string; config: 
 
       <section>
         <h2 className="mb-1 text-sm font-semibold">O que ele não entendeu</h2>
-        <p className="mb-3 text-sm text-muted-foreground">Crie um gatilho com a frase e ele passa a responder.</p>
+        <p className="mb-3 text-sm text-muted-foreground">Crie uma resposta na base ou um gatilho, e ele passa a responder.</p>
         {!data.unmatched.length && <p className="rounded-md border border-dashed border-border py-8 text-center text-sm text-muted-foreground">Nada pendente por aqui.</p>}
         <ul className="divide-y divide-border">
           {data.unmatched.map((u) => (
@@ -112,9 +115,12 @@ export function Insights({ flowId, config, onTeach }: { flowId: string; config: 
                   )}
                 </p>
               </div>
+              <Button size="sm" variant="outline" onClick={async () => (await onAnswer(u.text)) && resolve(u.id)}>
+                <BookOpen /> Criar resposta
+              </Button>
               <Button
                 size="sm"
-                variant="outline"
+                variant="ghost"
                 onClick={() => {
                   onTeach(u.text);
                   void resolve(u.id);

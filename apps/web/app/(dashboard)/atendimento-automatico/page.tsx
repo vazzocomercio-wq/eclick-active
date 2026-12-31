@@ -5,6 +5,7 @@ import { AlertTriangle, Bot, Check, Copy, Loader2, Plus, Trash2, Upload } from '
 import { toast } from 'sonner';
 import { Field, Select, Switch } from '@/components/atendimento-automatico/fields';
 import { Insights } from '@/components/atendimento-automatico/insights';
+import { Knowledge } from '@/components/atendimento-automatico/knowledge';
 import { AiEditor, RulesEditor } from '@/components/atendimento-automatico/rules-editor';
 import { Simulator } from '@/components/atendimento-automatico/simulator';
 import { StepsEditor } from '@/components/atendimento-automatico/steps-editor';
@@ -33,6 +34,8 @@ export default function AtendimentoAutomaticoPage() {
   const [tab, setTab] = useState('roteiro');
   const [step, setStep] = useState<string | null>(null);
   const [trigger, setTrigger] = useState<string | null>(null);
+
+  const [answer, setAnswer] = useState<string | null>(null);
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unsaved = useRef<{ id: string; draft?: FlowConfig; name?: string } | null>(null);
@@ -286,6 +289,7 @@ export default function AtendimentoAutomaticoPage() {
             <TabsList className="mb-5">
               <TabsTrigger value="roteiro">Roteiro</TabsTrigger>
               <TabsTrigger value="gatilhos">Gatilhos ({draft.triggers.length})</TabsTrigger>
+              <TabsTrigger value="conhecimento">Base de respostas</TabsTrigger>
               <TabsTrigger value="regras">Mensagens e regras</TabsTrigger>
               <TabsTrigger value="ia">IA</TabsTrigger>
               <TabsTrigger value="resultados">Resultados</TabsTrigger>
@@ -297,6 +301,9 @@ export default function AtendimentoAutomaticoPage() {
             <TabsContent value="gatilhos">
               <TriggersEditor config={draft} onChange={change} options={options} open={trigger} onOpen={setTrigger} />
             </TabsContent>
+            <TabsContent value="conhecimento" unmountOnHide>
+              <Knowledge flowId={flow.id} config={draft} onChange={change} open={answer} onOpen={setAnswer} />
+            </TabsContent>
             <TabsContent value="regras">
               <RulesEditor config={draft} onChange={change} />
             </TabsContent>
@@ -307,6 +314,17 @@ export default function AtendimentoAutomaticoPage() {
               <Insights
                 flowId={flow.id}
                 config={draft}
+                onAnswer={async (phrase) => {
+                  try {
+                    const a = await chatFlowsApi.createAnswer(flow.id, { title: phrase.slice(0, 80), questions: [phrase], status: 'draft' });
+                    setAnswer(a.id);
+                    setTab('conhecimento');
+                    return true;
+                  } catch (e) {
+                    toast.error(message(e));
+                    return false;
+                  }
+                }}
                 onTeach={(phrase) => {
                   const t = createTrigger(phrase);
                   change((c) => ({ ...c, triggers: [t, ...c.triggers] }));
@@ -357,7 +375,7 @@ export default function AtendimentoAutomaticoPage() {
           </Tabs>
         </div>
         <div className="shrink-0 p-6 xl:w-[380px] xl:border-l xl:border-border xl:p-4 xl:pb-20">
-          <Simulator config={draft} />
+          <Simulator flowId={flow.id} config={draft} />
         </div>
       </div>
     </div>
