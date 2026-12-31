@@ -76,6 +76,7 @@ const PRIMARY_NAV: NavEntry[] = [
     type: 'group', key: 'atendimento', icon: Inbox, labelKey: 'sections.atendimento',
     items: [
       { type: 'item', href: '/conversas',  icon: MessageSquare, labelKey: 'items.conversas' },
+      { type: 'item', href: '/atendimento-automatico', icon: Bot, labelKey: 'items.atendimentoAutomatico' },
       { type: 'item', href: '/sac',        icon: Headphones,    labelKey: 'items.sac',        tag: 'AI' },
       { type: 'item', href: '/tarefas',    icon: CheckSquare,   labelKey: 'items.tarefas' },
       { type: 'item', href: '/agenda',     icon: CalendarClock, labelKey: 'items.agenda',     tag: 'AI' },
