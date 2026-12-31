@@ -214,12 +214,16 @@ export class AiService {
       .filter(Boolean)
       .join(' ')
       .slice(0, 500);
-    const knowledgeHits = knowledgeQuery
+    const atendimento = await this.persona
+      .getAtendimentoDaConversa(orgId, conversationId);
+    // Base geral e fontes ao vivo são da loja principal; outra loja usa só as do skill.
+    const principal = atendimento.storeId === null;
+    const knowledgeHits = knowledgeQuery && principal
       ? await this.knowledge.searchSemantic(orgId, knowledgeQuery, 3)
       : [];
 
     // Resolve skill ativo pra essa mensagem (Bloco F)
-    const personaDefault = await this.persona.getDefault(orgId).catch(() => null);
+    const personaDefault = atendimento.persona;
     const lastInbound = [...recent].reverse().find((m) => m.direction === 'inbound') ?? null;
     let activeSkill: AiSkill | null = null;
     if (personaDefault && lastInbound) {
@@ -254,7 +258,7 @@ export class AiService {
     // erros e timeouts não quebram a sugestão.
     let liveContent: string | null = null;
     let liveSourcesUsed: Array<{ id: string; name: string; url: string }> = [];
-    if (knowledgeQuery && lastInbound) {
+    if (knowledgeQuery && lastInbound && principal) {
       const lowResults = skillKnowledgeHits.length < 2;
       const lowSim =
         skillKnowledgeHits.length > 0 &&
@@ -280,6 +284,7 @@ export class AiService {
         orgId,
         conversationId,
         latestText: lastInbound?.plain_text ?? '',
+        storeId: atendimento.storeId,
         recentMessages: recent
           .slice(-4)
           .map((m) => ({

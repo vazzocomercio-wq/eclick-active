@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../../common/supabase/supabase.service';
+import { AiPersonaService } from '../ai-persona/ai-persona.service';
 import { EventsGateway } from '../../gateways/events.gateway';
 
 /**
@@ -22,6 +23,7 @@ export class AutoLeadService {
   constructor(
     private readonly supabase: SupabaseService,
     private readonly events: EventsGateway,
+    private readonly persona: AiPersonaService,
   ) {}
 
   /**
@@ -44,12 +46,19 @@ export class AutoLeadService {
       const cfg = settings?.auto_create_deal;
       if (!cfg || !cfg.enabled) return;
 
-      // Já existe deal ativo pra esse contato? Skip.
+      const { storeId } = await this.persona.getAtendimentoDaConversa(
+        args.orgId,
+        args.conversationId,
+      );
+      const deOutraLoja = await this.persona.funisDeOutraLoja(args.orgId, storeId);
+
+      // Já existe deal ativo pra esse contato nesta loja? Skip.
       const { data: existing } = await this.supabase.adminClient
         .from('deals')
         .select('id')
         .eq('org_id', args.orgId)
         .eq('contact_id', args.contactId)
+        .not('pipeline_id', 'in', `(${deOutraLoja.join(',')})`)
         .is('won_at', null)
         .is('lost_at', null)
         .limit(1)
@@ -57,8 +66,9 @@ export class AutoLeadService {
       if (existing) return;
 
       // Resolve pipeline
-      const pipelineId =
-        cfg.pipeline_id ?? (await this.findDefaultPipelineId(args.orgId));
+      const pipelineId = storeId
+        ? await this.findPipelineDaLoja(args.orgId, storeId)
+        : (cfg.pipeline_id ?? (await this.findDefaultPipelineId(args.orgId)));
       if (!pipelineId) {
         this.logger.debug(`auto-lead: org ${args.orgId} sem pipeline alvo`);
         return;
@@ -67,7 +77,7 @@ export class AutoLeadService {
       // Resolve stage
       const stageId = await this.resolveTargetStage({
         pipelineId,
-        configuredStageId: cfg.stage_id ?? null,
+        configuredStageId: storeId ? null : (cfg.stage_id ?? null),
         aiPositioning: cfg.ai_position !== false,
         aiIntent: args.aiIntent ?? null,
         aiTemperature: args.aiTemperature ?? null,
@@ -128,6 +138,19 @@ export class AutoLeadService {
       .maybeSingle();
     if (error || !data) return null;
     return ((data as { settings: OrgSettings | null }).settings ?? null) as OrgSettings | null;
+  }
+
+  private async findPipelineDaLoja(orgId: string, storeId: string): Promise<string | null> {
+    const { data } = await this.supabase.adminClient
+      .from('pipelines')
+      .select('id')
+      .eq('org_id', orgId)
+      .eq('settings->>store_id', storeId)
+      .is('archived_at', null)
+      .order('created_at')
+      .limit(1)
+      .maybeSingle();
+    return (data as { id: string } | null)?.id ?? null;
   }
 
   private async findDefaultPipelineId(orgId: string): Promise<string | null> {

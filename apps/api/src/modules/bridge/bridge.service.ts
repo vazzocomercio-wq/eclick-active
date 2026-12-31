@@ -213,7 +213,7 @@ export class BridgeService {
   }
 
   /**
-   * Busca produtos por termos (ilike em title/sku) na `v_saas_products` —
+   * Busca produtos por termos (ilike em title/sku) na `v_atendimento_products` —
    * usado pela vendedora IA (ProductInterestService) pra achar candidatos
    * ao produto que o cliente mencionou no WhatsApp.
    *
@@ -224,7 +224,8 @@ export class BridgeService {
   async searchProductsByTerms(
     activeOrgId: string,
     terms: string[],
-    limit = 24,
+    limit: number,
+    storeId: string | null,
   ): Promise<SaasProduct[]> {
     // Sanitiza: ilike + .or() do PostgREST quebram com %,() e vírgula.
     const safe = terms
@@ -246,11 +247,12 @@ export class BridgeService {
         .flatMap((t) => [`title.ilike.%${t}%`, `sku.ilike.%${t}%`])
         .join(',');
       const { data, error } = await this.supabase.adminClient
-        .from('v_saas_products')
+        .from('v_atendimento_products')
         .select(
           'id,organization_id,ml_listing_id,title,sku,price,cost,stock_quantity,category,thumbnail_url,status,marketplace,margin_percent,metadata,created_at,updated_at,description',
         )
         .eq('organization_id', saasOrgId)
+        .filter('store_id', storeId ? 'eq' : 'is', storeId ?? 'null')
         .or(orClause)
         .limit(Math.min(limit, 50));
       if (error) throw error;
@@ -263,23 +265,25 @@ export class BridgeService {
     }
   }
 
-  /** Produto único por id na `v_saas_products` (refresh de estoque/preço
+  /** Produto único por id na `v_atendimento_products` (refresh de estoque/preço
    *  da vendedora IA). Fail-open: erro/sem bridge → null. */
   async getProductById(
     activeOrgId: string,
     productId: string,
+    storeId: string | null = null,
   ): Promise<SaasProduct | null> {
     const saasOrgId = await this.resolveSaasOrgId(activeOrgId);
     if (!saasOrgId) return null;
     if (!(await this.hasSaasIntegration(saasOrgId))) return null;
     try {
       const { data, error } = await this.supabase.adminClient
-        .from('v_saas_products')
+        .from('v_atendimento_products')
         .select(
           'id,organization_id,ml_listing_id,title,sku,price,cost,stock_quantity,category,thumbnail_url,status,marketplace,margin_percent,metadata,created_at,updated_at,description',
         )
         .eq('organization_id', saasOrgId)
         .eq('id', productId)
+        .filter('store_id', storeId ? 'eq' : 'is', storeId ?? 'null')
         .maybeSingle();
       if (error) throw error;
       return (data as SaasProduct | null) ?? null;

@@ -20,6 +20,21 @@ export interface ApplyTemplateResult {
   };
 }
 
+/** Quem atende numa conversa e qual loja representa. */
+export interface Atendimento {
+  persona: AiAgentPersona | null;
+  /** Loja secundária do canal (`channels.config.atendimento`). null = principal. */
+  storeId: string | null;
+  /** Contexto da empresa pros prompts; null = usar o da organização. */
+  businessContext: string | null;
+}
+
+interface AtendimentoDoCanal {
+  store_id?: string;
+  persona_id?: string;
+  business_context?: string;
+}
+
 @Injectable()
 export class AiPersonaService {
   private readonly logger = new Logger(AiPersonaService.name);
@@ -51,6 +66,60 @@ export class AiPersonaService {
       .maybeSingle();
     if (error) throw new InternalServerErrorException(error.message);
     return (data as AiAgentPersona | null) ?? null;
+  }
+
+  /**
+   * Atendimento da conversa. Canal sem `config.atendimento` = loja principal
+   * com a persona padrão da org. Canal de outra loja NUNCA cai na persona
+   * padrão: persona ausente/inativa devolve null (ninguém responde).
+   */
+  async getAtendimento(orgId: string, channelId: string | null): Promise<Atendimento> {
+    let cfg: AtendimentoDoCanal | undefined;
+    if (channelId) {
+      const { data, error } = await this.supabase.adminClient
+        .from('channels')
+        .select('config')
+        .eq('org_id', orgId)
+        .eq('id', channelId)
+        .maybeSingle();
+      if (error) throw new InternalServerErrorException(error.message);
+      cfg = (data as { config: { atendimento?: AtendimentoDoCanal } | null } | null)?.config
+        ?.atendimento;
+    }
+    if (!cfg?.store_id) {
+      return { persona: await this.getDefault(orgId), storeId: null, businessContext: null };
+    }
+    const persona = cfg.persona_id
+      ? await this.getById(orgId, cfg.persona_id).catch(() => null)
+      : null;
+    return {
+      persona: persona?.is_active ? persona : null,
+      storeId: cfg.store_id,
+      businessContext: cfg.business_context ?? '',
+    };
+  }
+
+  async getAtendimentoDaConversa(orgId: string, conversationId: string): Promise<Atendimento> {
+    const { data, error } = await this.supabase.adminClient
+      .from('conversations')
+      .select('channel_id')
+      .eq('org_id', orgId)
+      .eq('id', conversationId)
+      .maybeSingle();
+    if (error) throw new InternalServerErrorException(error.message);
+    return this.getAtendimento(orgId, (data as { channel_id: string | null } | null)?.channel_id ?? null);
+  }
+
+  /** Funis que são de OUTRA loja (`pipelines.settings.store_id`). */
+  async funisDeOutraLoja(orgId: string, storeId: string | null): Promise<string[]> {
+    const { data, error } = await this.supabase.adminClient
+      .from('pipelines')
+      .select('id, settings')
+      .eq('org_id', orgId);
+    if (error) throw new InternalServerErrorException(error.message);
+    return ((data ?? []) as Array<{ id: string; settings: { store_id?: string } | null }>)
+      .filter((p) => (p.settings?.store_id ?? null) !== storeId)
+      .map((p) => p.id);
   }
 
   async getById(orgId: string, id: string): Promise<AiAgentPersona> {
