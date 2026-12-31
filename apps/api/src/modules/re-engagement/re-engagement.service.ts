@@ -6,6 +6,7 @@ import { ChannelDispatcherService } from '../../common/channels/channel-dispatch
 import { LlmService } from '../../common/llm/llm.service';
 import { OutboundEventsService } from '../../common/messaging-realtime/outbound-events.service';
 import { AiPersonaService } from '../ai-persona/ai-persona.service';
+import { nomeDoContato, primeiroNome } from '../../common/primeiro-nome.util';
 
 export interface ReEngagementSettings {
   enabled: boolean;
@@ -274,12 +275,12 @@ export class ReEngagementService {
     const contactIds = [...new Set(candidates.map((c) => c.contact_id!))];
     const { data: contacts } = await this.supabase.adminClient
       .from('contacts')
-      .select('id, name')
+      .select('id, name, whatsapp_profile_name')
       .eq('org_id', orgId)
       .in('id', contactIds);
     const contactNames = new Map(
-      ((contacts ?? []) as Array<{ id: string; name: string | null }>).map(
-        (c) => [c.id, c.name] as const,
+      ((contacts ?? []) as Array<{ id: string; name: string | null; whatsapp_profile_name: string | null }>).map(
+        (c) => [c.id, nomeDoContato(c)] as const,
       ),
     );
 
@@ -451,9 +452,7 @@ export class ReEngagementService {
     conv: EligibleConversation,
     orgId: string,
   ): Promise<string | null> {
-    const firstName = conv.contact_name
-      ? (conv.contact_name.trim().split(/\s+/)[0] ?? conv.contact_name)
-      : '';
+    const firstName = primeiroNome(conv.contact_name);
 
     const tonePt = (() => {
       switch (persona.tone) {
@@ -493,7 +492,7 @@ Não use emojis em excesso (máx 1). Não comece com "Tudo bem?" genérico.
 
 Retorne APENAS o texto da mensagem, sem aspas.`;
 
-    const userMsg = `Cliente: ${conv.contact_name ? `${conv.contact_name} (chame de ${firstName})` : '(nome desconhecido — use linguagem neutra)'}
+    const userMsg = `Cliente: ${firstName ? `${firstName} (chame pelo nome)` : '(nome desconhecido — use linguagem neutra)'}
 Última mensagem do cliente (há ${conv.days_since_last_activity} dias):
 "${(conv.last_inbound_text ?? '(sem histórico de texto)').slice(0, 300)}"
 

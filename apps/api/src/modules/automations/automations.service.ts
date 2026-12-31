@@ -27,6 +27,7 @@ import {
   CreateAutomationDto,
   UpdateAutomationDto,
 } from './dto/automation.dto';
+import { nomeDoContato, primeiroNome } from '../../common/primeiro-nome.util';
 
 export interface AutomationLogRow {
   id: string;
@@ -1042,7 +1043,7 @@ Gere o JSON da automação seguindo o schema. Use textos PT-BR claros e específ
       .replace(/\{\{contact\.name\}\}/g, ctx.contactName ?? 'cliente')
       .replace(
         /\{\{contact\.first_name\}\}/g,
-        (ctx.contactName ?? 'cliente').split(' ')[0] ?? 'cliente',
+        primeiroNome(ctx.contactName) ?? 'cliente',
       );
 
     if (ctx.cart) {
@@ -1131,11 +1132,11 @@ Gere o JSON da automação seguindo o schema. Use textos PT-BR claros e específ
     if (ctx.contactId) {
       const { data } = await this.supabase.adminClient
         .from('contacts')
-        .select('name')
+        .select('name, whatsapp_profile_name')
         .eq('org_id', orgId)
         .eq('id', ctx.contactId)
         .maybeSingle();
-      ctx.contactName = (data as { name: string | null } | null)?.name ?? null;
+      ctx.contactName = nomeDoContato(data);
     }
 
     if (ctx.conversationId) {

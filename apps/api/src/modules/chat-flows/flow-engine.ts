@@ -1,3 +1,5 @@
+import { primeiroNome } from '../../common/primeiro-nome.util';
+
 /**
  * Motor do atendimento por menu. Funções puras: não leem banco, não enviam nada
  * e não chamam IA. O mesmo código atende o cliente e roda o simulador do painel.
@@ -284,10 +286,8 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
     }
   };
   const finish = (): FlowResult => {
-    const first = input.contactName?.trim().split(/\s+/)[0] ?? '';
-    const reply = out
-      .join('\n\n')
-      .replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, k: string) => (k === 'nome' ? first : (state.answers[k] ?? '')))
+    const reply = withName(out.join('\n\n'), primeiroNome(input.contactName))
+      .replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, k: string) => state.answers[k] ?? '')
       .replace(/[ \t]+([,!?.])/g, '$1');
     return { state, reply: reply || null, actions, events, images: [...new Set(images)].slice(0, 3) };
   };
@@ -508,6 +508,14 @@ export function advance(config: FlowConfig, previous: FlowState | null, input: F
     }
   }
   return finish();
+}
+
+/** Sem nome conhecido a frase se fecha: "Oi, {{nome}}!" vira "Oi!". */
+function withName(text: string, name: string | null): string {
+  if (name) return text.replace(/\{\{\s*nome\s*\}\}/g, () => name);
+  return text
+    .replace(/(^|\n|[.!?][ \t]+)\{\{\s*nome\s*\}\}[ \t]*[,!:]?[ \t]*(\p{L}?)/gu, (_, before: string, next: string) => before + next.toUpperCase())
+    .replace(/[ \t]*,?[ \t]*\{\{\s*nome\s*\}\}/g, '');
 }
 
 /** Problemas que impedem publicar, em linguagem de quem usa o painel. */
